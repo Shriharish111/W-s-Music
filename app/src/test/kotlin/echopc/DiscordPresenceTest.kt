@@ -44,6 +44,8 @@ class DiscordPresenceTest {
         val assets = a["assets"]!!.jsonObject
         assertTrue(assets["large_image"]!!.jsonPrimitive.content.contains("=w512-h512"), "cover asks for a big picture")
         assertEquals("Random Access Memories", assets["large_text"]!!.jsonPrimitive.content)
+        assertEquals("logo", assets["small_image"]!!.jsonPrimitive.content)
+        assertEquals("W's MUSIC", assets["small_text"]!!.jsonPrimitive.content)
         assertEquals(song.link, a["buttons"]!!.jsonArray[0].jsonObject["url"]!!.jsonPrimitive.content)
     }
 
@@ -55,6 +57,7 @@ class DiscordPresenceTest {
     @Test fun localFileHasNoButtonAndFallsBackToTheLogo() {
         val a = DiscordPresence.activity(song.copy(coverUrl = null, link = null, album = null))
         assertNull(a["buttons"])
+        assertNull(a["assets"]!!.jsonObject["small_image"], "no badge on top of the logo itself")
         assertEquals("logo", a["assets"]!!.jsonObject["large_image"]!!.jsonPrimitive.content)
         assertEquals("Get Lucky", a["assets"]!!.jsonObject["large_text"]!!.jsonPrimitive.content)
     }

@@ -134,6 +134,8 @@ class DiscordPresence(private val appId: String) : AutoCloseable {
                 val cover = n.coverUrl?.let { ThumbCache.sized(it, 512) }?.takeIf { it.startsWith("https://") && it.length <= 256 }
                 put("large_image", cover ?: "logo")
                 put("large_text", fit(n.album?.takeIf { it.isNotBlank() } ?: n.title))
+                // The W's MUSIC logo as a small badge on the cover (the "logo" art asset of the Discord app).
+                if (cover != null) { put("small_image", "logo"); put("small_text", APP_NAME) }
             }
             if (n.link != null) put("buttons", buildJsonArray {
                 add(buildJsonObject { put("label", "Listen on YouTube Music"); put("url", n.link) })
