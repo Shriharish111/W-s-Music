@@ -37,6 +37,7 @@ class DiscordPresenceTest {
         assertEquals(42L, args["pid"]!!.jsonPrimitive.long)
         val a = args["activity"]!!.jsonObject
         assertEquals(2, a["type"]!!.jsonPrimitive.int) // Listening
+        assertEquals(2, a["status_display_type"]!!.jsonPrimitive.int) // the song title next to your name
         assertEquals("Get Lucky", a["details"]!!.jsonPrimitive.content)
         assertEquals("by Daft Punk, Pharrell Williams", a["state"]!!.jsonPrimitive.content)
         assertEquals(1_000_000L, a["timestamps"]!!.jsonObject["start"]!!.jsonPrimitive.long)
@@ -47,6 +48,10 @@ class DiscordPresenceTest {
         assertEquals("logo", assets["small_image"]!!.jsonPrimitive.content)
         assertEquals("W's MUSIC", assets["small_text"]!!.jsonPrimitive.content)
         assertEquals(song.link, a["buttons"]!!.jsonArray[0].jsonObject["url"]!!.jsonPrimitive.content)
+    }
+
+    @Test fun olderDiscordGetsNoDisplayType() {
+        assertNull(DiscordPresence.activity(song, songNameInList = false)["status_display_type"])
     }
 
     @Test fun nullClearsTheStatus() {

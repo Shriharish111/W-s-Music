@@ -60,18 +60,30 @@ class DiscordPresence(private val appId: String) : AutoCloseable {
         }
     }
 
+    /** Show the song title (not "W's Music") next to your name in member lists; off if this Discord is too old for it. */
+    private var songNameInList = true
+
     private fun send(now: NowListening?) {
         val p = pipe ?: connect() ?: throw IOException("Discord isn't running")
         val nonce = UUID.randomUUID().toString()
-        writeFrame(p, OP_FRAME, activityCommand(now, ProcessHandle.current().pid(), nonce))
+        val withSongName = songNameInList
+        writeFrame(p, OP_FRAME, activityCommand(now, ProcessHandle.current().pid(), nonce, withSongName))
         // Read until Discord answers this command (it may send other events first).
         repeat(8) {
             val (op, body) = readFrame(p)
             if (op == OP_CLOSE) throw IOException("Discord closed the connection: $body")
             val reply = runCatching { Json.parseToJsonElement(body).jsonObject }.getOrNull() ?: return@repeat
             if (reply["nonce"]?.jsonPrimitive?.contentOrNull == nonce) {
-                if (reply["evt"]?.jsonPrimitive?.contentOrNull == "ERROR") AppHooks.log("Discord status refused: $body")
-                else AppHooks.log("Discord status: ${if (now == null) "cleared" else "showing ${now.title}"}")
+                if (reply["evt"]?.jsonPrimitive?.contentOrNull != "ERROR") {
+                    AppHooks.log("Discord status: ${if (now == null) "cleared" else "showing ${now.title}"}")
+                } else if (withSongName && now != null) {
+                    // An older Discord that doesn't know status_display_type: show "Listening to W's Music" instead.
+                    AppHooks.log("Discord status: song name in the member list not supported ($body), sending without it")
+                    songNameInList = false
+                    send(now)
+                } else {
+                    AppHooks.log("Discord status refused: $body")
+                }
                 return
             }
         }
@@ -113,17 +125,19 @@ class DiscordPresence(private val appId: String) : AutoCloseable {
         const val OP_CLOSE = 2
 
         /** The SET_ACTIVITY command for [now]; with null it clears the status. */
-        internal fun activityCommand(now: NowListening?, pid: Long, nonce: String): String = buildJsonObject {
+        internal fun activityCommand(now: NowListening?, pid: Long, nonce: String, songNameInList: Boolean = true): String = buildJsonObject {
             put("cmd", "SET_ACTIVITY")
             put("nonce", nonce)
             putJsonObject("args") {
                 put("pid", pid)
-                if (now != null) put("activity", activity(now))
+                if (now != null) put("activity", activity(now, songNameInList))
             }
         }.toString()
 
-        internal fun activity(n: NowListening): JsonObject = buildJsonObject {
+        internal fun activity(n: NowListening, songNameInList: Boolean = true): JsonObject = buildJsonObject {
             put("type", 2) // "Listening to"
+            // Member list and small profile: "Listening to Get Lucky" (2 = details) rather than "Listening to W's Music".
+            if (songNameInList) put("status_display_type", 2)
             put("details", fit(n.title))
             put("state", fit("by ${n.artist.ifBlank { "Unknown artist" }}"))
             putJsonObject("timestamps") {
