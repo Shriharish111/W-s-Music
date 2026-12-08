@@ -151,8 +151,12 @@ class DiscordPresence(private val appId: String) : AutoCloseable {
                 // The W's MUSIC logo as a small badge on the cover (the "logo" art asset of the Discord app).
                 if (cover != null) { put("small_image", "logo"); put("small_text", APP_NAME) }
             }
-            if (n.link != null) put("buttons", buildJsonArray {
-                add(buildJsonObject { put("label", "Listen on YouTube Music"); put("url", n.link) })
+            val id = n.videoId
+            if (id != null) put("buttons", buildJsonArray {
+                // Opens the song in a friend's W's MUSIC (or offers the download); Discord allows https links only.
+                val page = SongLinks.pageUrl(id, n.title, n.artist).takeIf { it.length <= 512 } ?: SongLinks.pageUrl(id)
+                add(buildJsonObject { put("label", "Listen in $APP_NAME"); put("url", page) })
+                add(buildJsonObject { put("label", "Play on YouTube Music"); put("url", "https://music.youtube.com/watch?v=$id") })
             })
         }
 

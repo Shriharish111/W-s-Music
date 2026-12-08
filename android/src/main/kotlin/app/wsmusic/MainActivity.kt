@@ -10,6 +10,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.material3.MaterialTheme
 import app.wsmusic.ui.PhoneApp
 import app.wsmusic.ui.WsColors
+import echopc.SongLinks
 import echopc.SpotifyLink
 
 class MainActivity : ComponentActivity() {
@@ -34,6 +35,11 @@ class MainActivity : ComponentActivity() {
 
     /** A Spotify playlist or album shared to the app opens the import dialog with its link filled in. */
     private fun handleShare(intent: Intent?) {
+        // A song opened from a friend's Discord status (wsmusic://play/<id>): play it.
+        if (intent?.action == Intent.ACTION_VIEW) {
+            intent.dataString?.takeIf { SongLinks.isAppLink(it) }?.let { WsApp.instance.controller.openSongLink(it) }
+            return
+        }
         if (intent?.action != Intent.ACTION_SEND) return
         val text = intent.getStringExtra(Intent.EXTRA_TEXT) ?: return
         val controller = WsApp.instance.controller

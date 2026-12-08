@@ -77,8 +77,8 @@ data class NowListening(
     val coverUrl: String?,
     val startedAt: Long,
     val endsAt: Long?,
-    /** A link to the song, for the status's button; null for files on this device. */
-    val link: String?,
+    /** The YouTube video id, for the status's buttons (open in W's MUSIC / YouTube Music); null for files on this device. */
+    val videoId: String?,
 ) {
     /** Same song and state; the times may differ by a little (position ticks, clock rounding). */
     fun sameAs(o: NowListening?): Boolean =

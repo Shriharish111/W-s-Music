@@ -18,7 +18,7 @@ class DiscordPresenceTest {
     private val song = NowListening(
         title = "Get Lucky", artist = "Daft Punk, Pharrell Williams", album = "Random Access Memories",
         coverUrl = "https://lh3.googleusercontent.com/abc=w60-h60-l90-rj",
-        startedAt = 1_000_000L, endsAt = 1_369_000L, link = "https://music.youtube.com/watch?v=5NV6Rdv1a3I",
+        startedAt = 1_000_000L, endsAt = 1_369_000L, videoId = "5NV6Rdv1a3I",
     )
 
     @Test fun frameIsLittleEndianOpLengthThenJson() {
@@ -47,7 +47,11 @@ class DiscordPresenceTest {
         assertEquals("Random Access Memories", assets["large_text"]!!.jsonPrimitive.content)
         assertEquals("logo", assets["small_image"]!!.jsonPrimitive.content)
         assertEquals("W's MUSIC", assets["small_text"]!!.jsonPrimitive.content)
-        assertEquals(song.link, a["buttons"]!!.jsonArray[0].jsonObject["url"]!!.jsonPrimitive.content)
+        val buttons = a["buttons"]!!.jsonArray.map { it.jsonObject }
+        assertEquals("Listen in W's MUSIC", buttons[0]["label"]!!.jsonPrimitive.content)
+        assertEquals("https://yuva1024.github.io/W-s-Music/play/?v=5NV6Rdv1a3I&t=Get+Lucky&a=Daft+Punk%2C+Pharrell+Williams", buttons[0]["url"]!!.jsonPrimitive.content)
+        assertEquals("https://music.youtube.com/watch?v=5NV6Rdv1a3I", buttons[1]["url"]!!.jsonPrimitive.content)
+        buttons.forEach { assertTrue(it["label"]!!.jsonPrimitive.content.length <= 32) }
     }
 
     @Test fun olderDiscordGetsNoDisplayType() {
@@ -60,7 +64,7 @@ class DiscordPresenceTest {
     }
 
     @Test fun localFileHasNoButtonAndFallsBackToTheLogo() {
-        val a = DiscordPresence.activity(song.copy(coverUrl = null, link = null, album = null))
+        val a = DiscordPresence.activity(song.copy(coverUrl = null, videoId = null, album = null))
         assertNull(a["buttons"])
         assertNull(a["assets"]!!.jsonObject["small_image"], "no badge on top of the logo itself")
         assertEquals("logo", a["assets"]!!.jsonObject["large_image"]!!.jsonPrimitive.content)
@@ -88,5 +92,12 @@ class DiscordPresenceTest {
         java.io.File(dir, "discord-app-id.txt").writeText("not a number")
         if (System.getenv("WSMUSIC_DISCORD_APP_ID") == null) assertNull(DiscordPresence.appId(dir))
         dir.deleteRecursively()
+    }
+
+    @Test fun buttonLinkStaysWithinDiscordsLimitForLongNonLatinTitles() {
+        val a = DiscordPresence.activity(song.copy(title = "స".repeat(120), artist = "అ".repeat(120)))
+        val url = a["buttons"]!!.jsonArray[0].jsonObject["url"]!!.jsonPrimitive.content
+        assertTrue(url.length <= 512)
+        assertTrue(url.contains("v=5NV6Rdv1a3I"))
     }
 }

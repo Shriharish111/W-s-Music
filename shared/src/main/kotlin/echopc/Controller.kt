@@ -821,7 +821,7 @@ class Controller(
             coverUrl = song.thumbnail.takeIf { it.startsWith("https://") },
             startedAt = started,
             endsAt = if (duration > 0) started + duration else null,
-            link = if (OfflineFiles.isLocal(song.id)) null else "https://music.youtube.com/watch?v=${song.id}",
+            videoId = if (OfflineFiles.isLocal(song.id)) null else song.id,
         )
     }
 
@@ -1347,6 +1347,21 @@ class Controller(
             }
             else -> openItem(item, siblings)
         }
+    }
+
+    /**
+     * A song link opened from outside (a friend's Discord status, wsmusic://play/<id>, a YouTube Music link): plays
+     * that song here. Returns false when [link] isn't a song link.
+     */
+    fun openSongLink(link: String): Boolean {
+        val id = SongLinks.videoId(link) ?: run { showToast("That link isn't a song"); return false }
+        scope.launch {
+            showToast("Opening the song…")
+            val song = YouTube.queue(listOf(id)).getOrNull()?.firstOrNull()
+            if (song == null) { showToast("Couldn't open that song"); return@launch }
+            playFromList(listOf(song), 0, context = "link") // autoplay carries on with similar songs
+        }
+        return true
     }
 
     /** "Mix": the song you picked followed by YouTube Music's radio of similar songs. */

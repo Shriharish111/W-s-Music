@@ -41,13 +41,16 @@ fun settingsFile(): File {
     return File(dir, "settings.properties")
 }
 
-fun main() {
+fun main(args: Array<String>) {
+    // Opened from a wsmusic:// link (a friend's Discord status) while W's MUSIC is already open: play it there.
+    val link = LinkHandoff.linkIn(args)
+    if (link != null && LinkHandoff.handToRunningApp(link)) kotlin.system.exitProcess(0)
     Device.configure() // render API + audio engine must be chosen before any UI class loads
     installDesktopHooks()
-    runApp()
+    runApp(link)
 }
 
-private fun runApp() = application {
+private fun runApp(startLink: String?) = application {
     Trace.mark("main entered")
     val scope = remember { kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default) }
     // WSMUSIC_BENCH: benchmark mode (temporary database, settings not saved, muted autoplay of one search result).
@@ -60,6 +63,22 @@ private fun runApp() = application {
         LyricsRepository.store = library
         Controller(scope, library, if (bench) null else settingsFile()) { onState, onEnded -> AdaptivePlayer(onState, onEnded) }.also { Trace.mark("controller created"); if (!bench) it.startSync() }
     }
+    // wsmusic:// links from later launches come here; the window comes to the front with the song.
+    val awtWindow = remember { arrayOfNulls<java.awt.Frame>(1) }
+    val links = remember {
+        if (bench) null else {
+            Thread({ LinkHandoff.registerProtocol() }, "register-links").apply { isDaemon = true; start() }
+            LinkHandoff.listen { l ->
+                javax.swing.SwingUtilities.invokeLater {
+                    controller.openSongLink(l)
+                    awtWindow[0]?.let { w ->
+                        if (w.extendedState and java.awt.Frame.ICONIFIED != 0) w.extendedState = w.extendedState and java.awt.Frame.ICONIFIED.inv()
+                        w.toFront(); w.requestFocus()
+                    }
+                }
+            }
+        }
+    }
     val shortcuts = remember { ShortcutHandler(controller) }
     val icon = remember { BitmapPainter(renderAppIcon(256).toComposeImageBitmap()) }
     // Fit the window to the usable screen (minus taskbar) so small laptop displays are not overrun.
@@ -68,6 +87,7 @@ private fun runApp() = application {
     val startH = minOf(840, usable.height - 40)
 
     val closeApp: () -> Unit = {
+        runCatching { links?.close() }
         controller.shutdown()
         // Flow collectors keep querying; stop them before the database closes.
         val job = scope.coroutineContext[kotlinx.coroutines.Job]
@@ -85,12 +105,14 @@ private fun runApp() = application {
         onPreviewKeyEvent = shortcuts::onKeyEvent, // see Shortcuts.kt
     ) {
         Trace.mark("window content started")
+        awtWindow[0] = window
         window.minimumSize = Dimension(minOf(960, startW), minOf(560, startH))
         LaunchedEffect(Unit) {
             Trace.mark("window composed")
             applyDarkTitleBar(window)
             Trace.mark("title bar styled")
             controller.warmUp()
+            if (startLink != null) controller.openSongLink(startLink) // started from a wsmusic:// link
             kotlinx.coroutines.delay(5_000)
             Device.launchSucceeded() // window survived the first seconds: the start counts as good
             if (!bench && System.getenv("WSMUSIC_NOUPDATE") == null) { kotlinx.coroutines.delay(10_000); controller.checkForUpdates() }
