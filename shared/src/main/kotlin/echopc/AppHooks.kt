@@ -59,9 +59,31 @@ object AppHooks {
      * second. Closing the result stops it. Null where it isn't possible (the phone).
      */
     @Volatile var voiceMeter: ((onLevel: (Float) -> Unit) -> AutoCloseable)? = null
+    /**
+     * Shows what is playing on the user's Discord profile ("Listening to W's MUSIC"); null clears it. Called from a
+     * background thread and must return quickly. Null where it isn't possible (the phone).
+     */
+    @Volatile var discordStatus: ((NowListening?) -> Unit)? = null
     /** Finds music files on this device (the phone's music library, the computer's music folders). */
     @Volatile var localMusic: LocalMusicSource? = null
     @Volatile var syncServer: ((echopc.sync.SyncManager.SyncHost) -> AutoCloseable)? = null
+}
+
+/** The song for the Discord status. Times are epoch milliseconds; [startedAt] is when the song would have started without pauses. */
+data class NowListening(
+    val title: String,
+    val artist: String,
+    val album: String?,
+    val coverUrl: String?,
+    val startedAt: Long,
+    val endsAt: Long?,
+    /** A link to the song, for the status's button; null for files on this device. */
+    val link: String?,
+) {
+    /** Same song and state; the times may differ by a little (position ticks, clock rounding). */
+    fun sameAs(o: NowListening?): Boolean =
+        o != null && copy(startedAt = 0, endsAt = null) == o.copy(startedAt = 0, endsAt = null) &&
+            kotlin.math.abs(startedAt - o.startedAt) < 3_000 && (endsAt == null) == (o.endsAt == null)
 }
 
 /** Music files on this device, as songs whose ids are "local:<path>" (see OfflineFiles). */

@@ -45,6 +45,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 
@@ -406,6 +407,11 @@ class Controller(
     @Volatile private var pausedByVoice = false
     @Volatile private var lastVoiceAt = 0L
 
+    /** Show the song on the user's Discord profile ("Listening to W's MUSIC"), like games show "Playing …". */
+    var discordStatus by mutableStateOf(true); private set
+    /** Only the computer can set a Discord status. */
+    val discordStatusAvailable: Boolean get() = AppHooks.discordStatus != null
+
     // ---- sleep timer ----
     /** When the sleep timer will pause the music (epoch ms), or null. */
     var sleepEndsAt by mutableStateOf<Long?>(null)
@@ -463,6 +469,7 @@ class Controller(
                 listOf(queue.current?.id, queue.index, queue.items.size, playback.playing, playback.loading, playback.durationMs, volume, queue.repeat)
             }.collect { sync.remote.localChanged() }
         }
+        startDiscordStatus()
         // Keep the saved queue fresh (also covers a crash or a forced close).
         if (queueStore != null) scope.launch(Dispatchers.IO) {
             var last: SavedQueue? = null
@@ -789,6 +796,53 @@ class Controller(
         if (pausedByVoice) {
             pausedByVoice = false
             if (!playback.playing && queue.current != null) engine.togglePause()
+        }
+    }
+
+    // ---------------- Discord status: "Listening to W's MUSIC" ----------------
+
+    fun changeDiscordStatus(on: Boolean) {
+        discordStatus = on
+        saveSettings()
+    }
+
+    /** What the Discord status should show right now: the song while it plays (here, or on the phone this controls). */
+    internal fun nowListening(now: Long = System.currentTimeMillis()): NowListening? {
+        if (!discordStatus) return null
+        val song = nowQueue.current ?: return null
+        val pb = nowPlayback
+        if (!pb.playing) return null // paused: no status, like Spotify
+        val duration = pb.durationMs.takeIf { it > 0 } ?: ((song.duration ?: 0) * 1000L)
+        val started = now - nowPositionMs.coerceAtLeast(0)
+        return NowListening(
+            title = song.title,
+            artist = song.artists.joinToString(", ") { it.name },
+            album = song.album?.name,
+            coverUrl = song.thumbnail.takeIf { it.startsWith("https://") },
+            startedAt = started,
+            endsAt = if (duration > 0) started + duration else null,
+            link = if (OfflineFiles.isLocal(song.id)) null else "https://music.youtube.com/watch?v=${song.id}",
+        )
+    }
+
+    /** Sends the status when the song, play/pause or the setting changes, and every few seconds to catch seeks. */
+    private fun startDiscordStatus() {
+        val publish = AppHooks.discordStatus ?: return
+        scope.launch {
+            var last: NowListening? = null
+            var sent = false
+            val changes = androidx.compose.runtime.snapshotFlow {
+                listOf(discordStatus, nowQueue.current?.id, nowPlayback.playing, nowPlayback.durationMs, remoteControlling)
+            }
+            val ticks = kotlinx.coroutines.flow.flow { while (true) { delay(5_000); emit(Unit) } }
+            kotlinx.coroutines.flow.merge(changes, ticks).collectLatest {
+                delay(700) // let a skip settle (loading, then playing) before telling Discord
+                val n = nowListening()
+                if (!sent || (n == null) != (last == null) || (n != null && !n.sameAs(last))) {
+                    sent = true; last = n
+                    runCatching { publish(n) }
+                }
+            }
         }
     }
 
@@ -1749,6 +1803,7 @@ class Controller(
             p.getProperty("volume")?.toFloatOrNull()?.let { volume = it.coerceIn(0f, 1f) }
             p.getProperty("autoplay")?.let { autoplay = it.toBoolean() }
             p.getProperty("voiceDuck")?.let { v -> voiceDuck = VoiceDuck.entries.firstOrNull { it.name == v } ?: VoiceDuck.OFF }
+            p.getProperty("discordStatus")?.let { discordStatus = it.toBoolean() }
             p.getProperty("panelOpen")?.let { panelOpen = it.toBoolean() }
             p.getProperty("repeat")?.let { r -> RepeatMode.entries.firstOrNull { it.name == r }?.let { queue = queue.copy(repeat = it) } }
             p.getProperty("panelTab")?.let { t -> PanelTab.entries.firstOrNull { it.name == t }?.let { panelTab = it } }
@@ -1767,7 +1822,7 @@ class Controller(
             f.parentFile?.mkdirs()
             Properties().apply {
                 setProperty("volume", volume.toString()); setProperty("autoplay", autoplay.toString())
-                setProperty("voiceDuck", voiceDuck.name)
+                setProperty("voiceDuck", voiceDuck.name); setProperty("discordStatus", discordStatus.toString())
                 setProperty("panelOpen", panelOpen.toString()); setProperty("repeat", queue.repeat.name)
                 setProperty("panelTab", panelTab.name)
                 setProperty("sidebarWidth", sidebarWidth.toString()); setProperty("sidebarCollapsed", sidebarCollapsed.toString())

@@ -16,6 +16,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.HeadsetMic
 import androidx.compose.runtime.Composable
@@ -202,6 +203,23 @@ fun VoiceDuckButton(c: Controller) {
                 androidx.compose.material3.DropdownMenuItem(
                     text = { Text(label, color = if (c.voiceDuck == mode) c.accent.highlight else Ws.text) },
                     onClick = { c.changeVoiceDuck(mode); open = false },
+                )
+            }
+            if (c.discordStatusAvailable) {
+                androidx.compose.material3.HorizontalDivider(Modifier.padding(vertical = 4.dp), color = Ws.muted.copy(alpha = 0.2f))
+                Text("Discord status", Modifier.padding(horizontal = 16.dp, vertical = 6.dp), style = MaterialTheme.typography.labelMedium, color = Ws.muted)
+                androidx.compose.material3.DropdownMenuItem(
+                    text = {
+                        Text(
+                            "Show \"Listening to W's MUSIC\" on my profile",
+                            Modifier.width(220.dp),
+                            color = if (c.discordStatus) c.accent.highlight else Ws.text,
+                        )
+                    },
+                    trailingIcon = {
+                        if (c.discordStatus) androidx.compose.material3.Icon(Icons.Rounded.Check, null, tint = c.accent.highlight)
+                    },
+                    onClick = { c.changeDiscordStatus(!c.discordStatus) },
                 )
             }
         }

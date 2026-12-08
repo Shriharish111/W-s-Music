@@ -13,4 +13,6 @@ fun installDesktopHooks() {
     AppHooks.localMusic = DesktopLocalMusic
     AppHooks.voiceMeter = { onLevel -> VoiceMeter(onLevel = onLevel) }
     AppHooks.syncServer = { host -> DesktopSyncServer(host) }
+    // "Listening to W's MUSIC" on the Discord profile (needs the app's Discord Application ID).
+    AppHooks.discordStatus = DiscordPresence.appId()?.let { id -> DiscordPresence(id)::update }
 }
