@@ -21,6 +21,8 @@ class SongLinksTest {
 
     @Test fun rejectsWhatIsNotASong() {
         assertNull(SongLinks.videoId("wsmusic://play/"))
+        assertNull(SongLinks.videoId(LinkHandoff.ACTIVATE)) // "come to the front" plays nothing
+        assertTrue(SongLinks.isAppLink(LinkHandoff.ACTIVATE))
         assertNull(SongLinks.videoId("wsmusic://play/short"))
         assertNull(SongLinks.videoId("wsmusic://play/${id}XYZ")) // too long: not an id
         assertNull(SongLinks.videoId("https://example.com/"))

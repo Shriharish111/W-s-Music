@@ -42,15 +42,22 @@ fun settingsFile(): File {
 }
 
 fun main(args: Array<String>) {
-    // Opened from a wsmusic:// link (a friend's Discord status) while W's MUSIC is already open: play it there.
+    // One W's MUSIC at a time: when it's already open, the open window comes to the front (and plays the song of a
+    // wsmusic:// link from a friend's Discord status) and this launch ends. Not right after an update: then the old
+    // copy is the one closing.
     val link = LinkHandoff.linkIn(args)
-    if (link != null && LinkHandoff.handToRunningApp(link)) kotlin.system.exitProcess(0)
+    val bench = System.getenv("WSMUSIC_BENCH") != null
+    if (!bench && LinkHandoff.AFTER_UPDATE !in args && LinkHandoff.handToRunningApp(link ?: LinkHandoff.ACTIVATE)) {
+        kotlin.system.exitProcess(0)
+    }
+    if (!bench) Updater.endOldCopiesAfterUpdate()
+    val handoff = if (bench) null else LinkHandoff.listen()
     Device.configure() // render API + audio engine must be chosen before any UI class loads
     installDesktopHooks()
-    runApp(link)
+    runApp(link, handoff)
 }
 
-private fun runApp(startLink: String?) = application {
+private fun runApp(startLink: String?, links: AutoCloseable?) = application {
     Trace.mark("main entered")
     val scope = remember { kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default) }
     // WSMUSIC_BENCH: benchmark mode (temporary database, settings not saved, muted autoplay of one search result).
@@ -63,18 +70,18 @@ private fun runApp(startLink: String?) = application {
         LyricsRepository.store = library
         Controller(scope, library, if (bench) null else settingsFile()) { onState, onEnded -> AdaptivePlayer(onState, onEnded) }.also { Trace.mark("controller created"); if (!bench) it.startSync() }
     }
-    // wsmusic:// links from later launches come here; the window comes to the front with the song.
+    // Later launches (a second double-click, a wsmusic:// link) come here: the window comes to the front, with the song.
     val awtWindow = remember { arrayOfNulls<java.awt.Frame>(1) }
-    val links = remember {
-        if (bench) null else {
-            Thread({ LinkHandoff.registerProtocol() }, "register-links").apply { isDaemon = true; start() }
-            LinkHandoff.listen { l ->
-                javax.swing.SwingUtilities.invokeLater {
-                    controller.openSongLink(l)
-                    awtWindow[0]?.let { w ->
-                        if (w.extendedState and java.awt.Frame.ICONIFIED != 0) w.extendedState = w.extendedState and java.awt.Frame.ICONIFIED.inv()
-                        w.toFront(); w.requestFocus()
-                    }
+    remember {
+        if (!bench) Thread({ LinkHandoff.registerProtocol() }, "register-links").apply { isDaemon = true; start() }
+        LinkHandoff.deliverTo { l ->
+            javax.swing.SwingUtilities.invokeLater {
+                if (SongLinks.videoId(l) != null) controller.openSongLink(l)
+                awtWindow[0]?.let { w ->
+                    if (w.extendedState and java.awt.Frame.ICONIFIED != 0) w.extendedState = w.extendedState and java.awt.Frame.ICONIFIED.inv()
+                    if (!w.isVisible) w.isVisible = true
+                    // Windows only lets a window jump in front of others briefly when it is "always on top".
+                    w.isAlwaysOnTop = true; w.toFront(); w.requestFocus(); w.isAlwaysOnTop = false
                 }
             }
         }
@@ -95,7 +102,14 @@ private fun runApp(startLink: String?) = application {
         library.close()
         exitApplication()
     }
-    controller.requestExit = closeApp
+    // Closing for an update. It used to run closeApp inside one of the scope's own coroutines, whose join() then waited
+    // for itself forever: the old window hung while the installer waited for it. Now it closes like the window's X
+    // button, on the UI thread, and is forced out if anything still hangs, so the installer can replace the files.
+    controller.requestExit = {
+        Thread({ Thread.sleep(15_000); Device.log("Exit for update took too long; forcing it"); Runtime.getRuntime().halt(0) }, "exit-watchdog")
+            .apply { isDaemon = true; start() }
+        javax.swing.SwingUtilities.invokeLater { closeApp() }
+    }
 
     Window(
         onCloseRequest = closeApp,

@@ -9,14 +9,20 @@ import java.net.ServerSocket
 import java.net.Socket
 
 /**
- * wsmusic:// links (the "Listen in W's MUSIC" button on a friend's Discord status opens one).
+ * One W's MUSIC at a time, and wsmusic:// links (the "Listen in W's MUSIC" button on a friend's Discord status).
  *
- * Windows starts WsMusic.exe with the link as its argument. When W's MUSIC is already open, the new process hands the
- * link to it over a loopback socket (its port is in %APPDATA%\WsMusic\instance.port) and quits, so the song plays in
- * the window you have instead of a second copy of the app.
+ * When W's MUSIC is already open, a new launch hands its link to it over a loopback socket (port in
+ * %APPDATA%\WsMusic\app.port) and quits: the open window comes to the front and plays the song. Opened without a link
+ * (the Start menu, a second double-click) it sends [ACTIVATE], which only brings the window to the front.
  */
 object LinkHandoff {
-    private val portFile: File get() = File(settingsFile().parentFile, "instance.port")
+    /** "Come to the front": a second launch without a song link. */
+    const val ACTIVATE = "wsmusic://open"
+    /** Started by the updater once the new version is installed: never hand off to an older copy that is still closing. */
+    const val AFTER_UPDATE = "--after-update"
+
+    // app.port (1.3.6+), not 1.3.5's instance.port: a 1.3.5 that hasn't closed yet after an update must not swallow the new launch.
+    private val portFile: File get() = File(settingsFile().parentFile, "app.port")
 
     /** The wsmusic:// link among the program arguments, if any. */
     fun linkIn(args: Array<String>): String? = args.firstOrNull { SongLinks.isAppLink(it) }
@@ -35,11 +41,30 @@ object LinkHandoff {
         }.getOrDefault(false)
     }
 
-    /** Listens for links from later launches; [onLink] runs on the listener thread. */
-    fun listen(onLink: (String) -> Unit): AutoCloseable? = runCatching {
+    private val lock = Any()
+    private var handler: ((String) -> Unit)? = null
+    private val waiting = mutableListOf<String>()
+
+    /** Where links go once the window is ready; links that came in during start-up are delivered now. */
+    fun deliverTo(onLink: (String) -> Unit) {
+        val early = synchronized(lock) { handler = onLink; waiting.toList().also { waiting.clear() } }
+        early.forEach(onLink)
+    }
+
+    private fun received(link: String) {
+        val h = synchronized(lock) { handler ?: run { if (waiting.size < 20) waiting += link; null } }
+        h?.invoke(link)
+    }
+
+    /**
+     * Starts answering later launches; called first thing at start-up (before the window exists), so a second
+     * double-click while the app is still starting doesn't open another copy.
+     */
+    fun listen(): AutoCloseable? = runCatching {
         val server = ServerSocket(0, 10, InetAddress.getLoopbackAddress())
+        val port = server.localPort.toString()
         portFile.parentFile?.mkdirs()
-        portFile.writeText(server.localPort.toString())
+        portFile.writeText(port)
         Thread({
             while (!server.isClosed) {
                 val s = runCatching { server.accept() }.getOrNull() ?: continue
@@ -49,13 +74,16 @@ object LinkHandoff {
                         val line = it.getInputStream().bufferedReader().readLine()?.take(2_000)
                         if (line != null && SongLinks.isAppLink(line)) {
                             it.getOutputStream().write('k'.code)
-                            onLink(line)
+                            received(line)
                         }
                     }
                 }
             }
         }, "link-handoff").apply { isDaemon = true; start() }
-        AutoCloseable { runCatching { server.close() }; runCatching { portFile.delete() } }
+        AutoCloseable {
+            runCatching { server.close() }
+            runCatching { if (portFile.readText().trim() == port) portFile.delete() } // not another copy's port
+        }
     }.onFailure { Device.log("Link handoff: can't listen: ${it.message}") }.getOrNull()
 
     /**

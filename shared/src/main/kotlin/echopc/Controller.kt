@@ -1732,7 +1732,7 @@ class Controller(
                 val file = updates.download(info) { updateProgress = it }
                 AppHooks.log("Update ${info.version} downloaded from ${info.repo}; starting the installer.")
                 val silent = updates.installsSilently(info)
-                if (silent) updateStage = "Installing… W's MUSIC closes for a few seconds and reopens by itself."
+                if (silent) updateStage = "Installing… W's MUSIC closes now, a small window shows the update, then it reopens by itself."
                 updates.launchInstaller(file)
                 if (silent) delay(1800) // time to read it before the window closes
             }.onSuccess {

@@ -14,8 +14,8 @@ android {
         applicationId = "app.wsmusic"
         minSdk = 23 // Android 6.0
         targetSdk = 36
-        versionCode = 10305 // major*10000 + minor*100 + patch
-        versionName = "1.3.5"
+        versionCode = 10306 // major*10000 + minor*100 + patch
+        versionName = "1.3.6"
     }
 
     // Release builds are signed with the permanent key described in keystore.properties (kept out of git).

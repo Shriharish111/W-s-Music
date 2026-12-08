@@ -170,17 +170,9 @@ object Updater : UpdateService {
             return
         }
         val dir = file.parent
-        val log = dir.resolve("install.log")
         val script = dir.resolve("update.ps1")
-        fun q(p: Any) = "'" + p.toString().replace("'", "''") + "'"
-        Files.writeString(script, """
-            |${'$'}ErrorActionPreference = 'SilentlyContinue'
-            |Wait-Process -Id ${appPids().joinToString(",")} -Timeout 90
-            |Start-Sleep -Milliseconds 700
-            |${'$'}p = Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i', ${q("\"$file\"")}, '/qn', '/norestart', '/l*v', ${q("\"$log\"")}) -Wait -PassThru
-            |Set-Content -Path ${q(dir.resolve("result.txt"))} -Value ${'$'}p.ExitCode
-            |Start-Process -FilePath ${q(exe)}
-            |""".trimMargin())
+        val version = Regex("""(\d+(?:\.\d+)+)""").find(file.fileName.toString())?.value
+        Files.writeString(script, updateScript(appPids(), file, dir, exe, version))
         pendingFile().toFile().writeText("${file.fileName}|$dir")
         val helper = listOf(systemProgram("WindowsPowerShell/v1.0/powershell.exe"), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", script.toString())
         startHelperOrInstaller(
@@ -190,6 +182,86 @@ object Updater : UpdateService {
                 ProcessBuilder(installerCommand(file)).start()
             },
         )
+    }
+
+    /**
+     * The PowerShell helper that installs an .msi while the app is closed. It shows a small "Updating W's MUSIC" window
+     * with a progress bar for the whole time; waits up to 20 s for the old app to close and then ends it if it is still
+     * there (an old window that hangs must not keep the files locked, or run next to the new one); installs silently;
+     * starts the new version with [LinkHandoff.AFTER_UPDATE]; and closes its window. ASCII only: Windows PowerShell
+     * reads a script file without a BOM in the ANSI code page.
+     */
+    internal fun updateScript(pids: List<Long>, msi: Path, dir: Path, exe: Path, version: String?): String {
+        fun q(p: Any) = "'" + p.toString().replace("'", "''") + "'"
+        val ids = pids.joinToString(",").ifEmpty { "0" }
+        val title = if (version != null) "Updating W's MUSIC to $version..." else "Updating W's MUSIC..."
+        return """
+            |${'$'}ErrorActionPreference = 'SilentlyContinue'
+            |${'$'}script:oldIds = @($ids)
+            |${'$'}script:started = Get-Date
+            |${'$'}script:stage = 0
+            |${'$'}script:msi = ${'$'}null
+            |function Finish-Update {
+            |    Set-Content -Path ${q(dir.resolve("result.txt"))} -Value ${'$'}script:code
+            |    Start-Process -FilePath ${q(exe)} -ArgumentList '${LinkHandoff.AFTER_UPDATE}'
+            |}
+            |try {
+            |    Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+            |    [System.Windows.Forms.Application]::EnableVisualStyles()
+            |    ${'$'}form = New-Object System.Windows.Forms.Form
+            |    ${'$'}form.Text = "W's MUSIC"
+            |    ${'$'}form.ClientSize = New-Object System.Drawing.Size(380, 118)
+            |    ${'$'}form.StartPosition = 'CenterScreen'
+            |    ${'$'}form.FormBorderStyle = 'FixedDialog'
+            |    ${'$'}form.ControlBox = ${'$'}false
+            |    ${'$'}form.TopMost = ${'$'}true
+            |    ${'$'}form.BackColor = [System.Drawing.Color]::FromArgb(18, 18, 20)
+            |    ${'$'}form.ForeColor = [System.Drawing.Color]::FromArgb(242, 242, 242)
+            |    ${'$'}form.Font = New-Object System.Drawing.Font('Segoe UI', 10)
+            |    try { ${'$'}form.Icon = [System.Drawing.Icon]::ExtractAssociatedIcon(${q(exe)}) } catch {}
+            |    ${'$'}title = New-Object System.Windows.Forms.Label
+            |    ${'$'}title.Text = "$title"
+            |    ${'$'}title.Font = New-Object System.Drawing.Font('Segoe UI Semibold', 11)
+            |    ${'$'}title.SetBounds(20, 16, 340, 24)
+            |    ${'$'}script:status = New-Object System.Windows.Forms.Label
+            |    ${'$'}script:status.Text = 'Closing the old version...'
+            |    ${'$'}script:status.ForeColor = [System.Drawing.Color]::FromArgb(168, 168, 173)
+            |    ${'$'}script:status.SetBounds(20, 44, 340, 22)
+            |    ${'$'}bar = New-Object System.Windows.Forms.ProgressBar
+            |    ${'$'}bar.Style = 'Marquee'
+            |    ${'$'}bar.MarqueeAnimationSpeed = 25
+            |    ${'$'}bar.SetBounds(20, 78, 340, 14)
+            |    ${'$'}form.Controls.AddRange(@(${'$'}title, ${'$'}script:status, ${'$'}bar))
+            |    ${'$'}timer = New-Object System.Windows.Forms.Timer
+            |    ${'$'}timer.Interval = 300
+            |    ${'$'}timer.Add_Tick({
+            |        if (${'$'}script:stage -eq 0) {
+            |            ${'$'}alive = @(Get-Process -Id ${'$'}script:oldIds -ErrorAction SilentlyContinue)
+            |            if (${'$'}alive.Count -gt 0 -and ((Get-Date) - ${'$'}script:started).TotalSeconds -lt 20) { return }
+            |            ${'$'}alive | Stop-Process -Force -ErrorAction SilentlyContinue
+            |            ${'$'}script:status.Text = 'Installing the new version...'
+            |            ${'$'}script:stage = 1
+            |            ${'$'}script:msi = Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i', ${q("\"$msi\"")}, '/qn', '/norestart', '/l*v', ${q("\"${dir.resolve("install.log")}\"")}) -PassThru
+            |        } elseif (${'$'}script:stage -eq 1 -and (${'$'}script:msi -eq ${'$'}null -or ${'$'}script:msi.HasExited)) {
+            |            ${'$'}script:stage = 2
+            |            ${'$'}script:code = if (${'$'}script:msi -eq ${'$'}null) { -1 } else { ${'$'}script:msi.ExitCode }
+            |            ${'$'}script:status.Text = 'Opening W''s MUSIC...'
+            |            Finish-Update
+            |            ${'$'}timer.Stop()
+            |            ${'$'}form.Close()
+            |        }
+            |    })
+            |    ${'$'}form.Add_Shown({ ${'$'}timer.Start() })
+            |    [void]${'$'}form.ShowDialog()
+            |} catch {
+            |    # No window possible: do the same steps without one.
+            |    Wait-Process -Id ${'$'}script:oldIds -Timeout 20
+            |    Get-Process -Id ${'$'}script:oldIds -ErrorAction SilentlyContinue | Stop-Process -Force
+            |    ${'$'}p = Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i', ${q("\"$msi\"")}, '/qn', '/norestart', '/l*v', ${q("\"${dir.resolve("install.log")}\"")}) -Wait -PassThru
+            |    ${'$'}script:code = ${'$'}p.ExitCode
+            |    Finish-Update
+            |}
+            |""".trimMargin()
     }
 
     /** The installer with its own window. */
@@ -211,6 +283,20 @@ object Updater : UpdateService {
             Device.log("Silent update can't start, opening the installer instead: ${e.message?.take(160)}")
             startInstaller()
         }
+    }
+
+    /**
+     * First start after an update (the old version wrote update-pending.txt before it installed): any other
+     * WsMusic.exe still running is the old version that hung while closing (1.3.5 and older could, and their updater
+     * then started the new version next to it). Its files were replaced, so it is ended.
+     */
+    fun endOldCopiesAfterUpdate() {
+        if (!Files.exists(pendingFile())) return
+        val me = ProcessHandle.current()
+        val mine = setOfNotNull(me.pid(), me.parent().orElse(null)?.pid())
+        ProcessHandle.allProcesses()
+            .filter { it.pid() !in mine && it.info().command().orElse("").endsWith("\\WsMusic.exe", ignoreCase = true) }
+            .forEach { p -> Device.log("Ending the old W's MUSIC left from the update (pid ${p.pid()})"); runCatching { p.destroyForcibly() } }
     }
 
     override fun installsSilently(info: UpdateInfo): Boolean = info.assetName.endsWith(".msi", ignoreCase = true) && appExe() != null
