@@ -92,6 +92,17 @@ class UpdaterTest {
     }
 
     @Test
+    fun anInstalledAppWaitsForTheMsiInsteadOfOpeningTheSetupWizard() {
+        val onlySetup = release(fork, "v1.0.8")
+        assertNull(Updater.choose(mapOf(fork to onlySetup), "1.0.7", needMsi = true))
+        assertNotNull(Updater.choose(mapOf(fork to onlySetup), "1.0.7")) // portable / other installs still get it
+        val withMsi = """{"tag_name":"v1.0.8","body":"","draft":false,"prerelease":false,"assets":[
+            {"name":"WsMusic-Setup.exe","size":5,"browser_download_url":"https://github.com/$fork/releases/download/v1.0.8/WsMusic-Setup.exe"},
+            {"name":"WsMusic-1.0.8.msi","size":6,"browser_download_url":"https://github.com/$fork/releases/download/v1.0.8/WsMusic-1.0.8.msi"}]}"""
+        assertEquals("WsMusic-1.0.8.msi", assertNotNull(Updater.choose(mapOf(fork to withMsi), "1.0.7", needMsi = true)).assetName)
+    }
+
+    @Test
     fun checksumOfAFileIsComputed() {
         val f = Files.createTempFile("ws-sha", ".bin").also { it.toFile().deleteOnExit() }
         Files.write(f, "abc".toByteArray())

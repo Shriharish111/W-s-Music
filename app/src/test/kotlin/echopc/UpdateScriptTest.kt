@@ -19,6 +19,6 @@ class UpdateScriptTest {
         assertTrue("Stop-Process -Force" in script)
         assertTrue("'/qn'" in script)
         assertTrue("Start-Process -FilePath 'C:\\Program Files\\WsMusic\\WsMusic.exe' -ArgumentList '--after-update'" in script)
-        assertTrue("Updating W's MUSIC to 1.3.6..." in script)
+        assertTrue("Updating W's MUSIC" in script && "Version 1.3.6" in script)
     }
 }

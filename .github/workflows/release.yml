@@ -1,8 +1,12 @@
 name: Release
 
+# Runs when a release is published, and only adds the Windows setup .exe to it. It used to run on the tag push and
+# publish the release itself with just the .exe: an installed W's MUSIC checking for updates in the minute before the
+# .msi was uploaded then took the setup .exe, which asks where to install. The release (with its .msi) is published
+# first now, so the silent update is always there.
 on:
-  push:
-    tags: ['v*']
+  release:
+    types: [published]
   workflow_dispatch:
 
 permissions:
@@ -24,7 +28,8 @@ jobs:
         run: |
           $exe = Get-ChildItem app/build/compose/binaries/main/exe -Filter *.exe | Select-Object -First 1
           Copy-Item $exe.FullName WsMusic-Setup.exe
-      - uses: softprops/action-gh-release@v2
-        with:
-          files: WsMusic-Setup.exe
-          generate_release_notes: true
+      - name: Add it to the release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" WsMusic-Setup.exe --clobber --repo "${{ github.repository }}"

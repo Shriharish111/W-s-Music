@@ -45,13 +45,16 @@ object Updater : UpdateService {
      * Drafts and pre-releases are ignored, the download must be an .exe hosted by that same repository's releases, and
      * only a version higher than [current] counts.
      */
-    fun choose(responses: Map<String, String>, current: String): UpdateInfo? {
+    fun choose(responses: Map<String, String>, current: String, needMsi: Boolean = false): UpdateInfo? {
         val now = parseVersion(current) ?: return null
         var best: UpdateInfo? = null
         var bestVersion: List<Int>? = null
         for (repo in repos) {
             val body = responses[repo] ?: continue
             val info = runCatching { parseRelease(repo, body) }.getOrNull() ?: continue
+            // A release whose .msi isn't uploaded yet (the setup .exe can appear a minute earlier) isn't ready: the
+            // setup .exe would ask where to install. It is picked up at the next check.
+            if (needMsi && !info.assetName.endsWith(".msi", ignoreCase = true)) continue
             val v = parseVersion(info.tag) ?: continue
             if (!isNewer(v, now)) continue
             if (bestVersion == null || isNewer(v, bestVersion)) { best = info; bestVersion = v }
@@ -104,7 +107,8 @@ object Updater : UpdateService {
                 http.newCall(request).execute().use { response -> if (response.code == 200) responses[repo] = response.body.string() }
             }.onFailure { Device.log("Update check for $repo failed: ${it.message?.take(120)}") }
         }
-        return choose(responses, current)
+        // An installed W's MUSIC updates silently from the .msi; it never opens the setup wizard instead.
+        return choose(responses, current, needMsi = appExe() != null)
     }
 
     fun sha256Hex(path: Path): String {
@@ -172,6 +176,8 @@ object Updater : UpdateService {
         val dir = file.parent
         val script = dir.resolve("update.ps1")
         val version = Regex("""(\d+(?:\.\d+)+)""").find(file.fileName.toString())?.value
+        // The window shows the logo from a copy: the installed files are about to be replaced.
+        runCatching { Updater::class.java.getResourceAsStream("/app-icon.png")?.use { Files.copy(it, dir.resolve("logo.png"), java.nio.file.StandardCopyOption.REPLACE_EXISTING) } }
         Files.writeString(script, updateScript(appPids(), file, dir, exe, version))
         pendingFile().toFile().writeText("${file.fileName}|$dir")
         val helper = listOf(systemProgram("WindowsPowerShell/v1.0/powershell.exe"), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", script.toString())
@@ -185,80 +191,120 @@ object Updater : UpdateService {
     }
 
     /**
-     * The PowerShell helper that installs an .msi while the app is closed. It shows a small "Updating W's MUSIC" window
-     * with a progress bar for the whole time; waits up to 20 s for the old app to close and then ends it if it is still
-     * there (an old window that hangs must not keep the files locked, or run next to the new one); installs silently;
-     * starts the new version with [LinkHandoff.AFTER_UPDATE]; and closes its window. ASCII only: Windows PowerShell
-     * reads a script file without a BOM in the ANSI code page.
+     * The PowerShell helper that installs an .msi while the app is closed, in W's MUSIC's own look: a borderless,
+     * rounded, dark window with the logo, "Updating W's MUSIC", the version, what is happening now and a thin animated
+     * progress line (like the website). It waits up to 20 s for the old app to close and then ends it if it is still
+     * there (an old window that hangs must not keep the files locked, or run next to the new one); installs silently
+     * into the same place; starts the new version with [LinkHandoff.AFTER_UPDATE]; and closes. No questions, nothing
+     * to click. ASCII only: Windows PowerShell reads a script file without a BOM in the ANSI code page.
      */
     internal fun updateScript(pids: List<Long>, msi: Path, dir: Path, exe: Path, version: String?): String {
         fun q(p: Any) = "'" + p.toString().replace("'", "''") + "'"
         val ids = pids.joinToString(",").ifEmpty { "0" }
-        val title = if (version != null) "Updating W's MUSIC to $version..." else "Updating W's MUSIC..."
+        val d = '$'
+        val install = "Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i', ${q("\"$msi\"")}, '/qn', '/norestart', '/l*v', ${q("\"${dir.resolve("install.log")}\"")}) -PassThru"
         return """
-            |${'$'}ErrorActionPreference = 'SilentlyContinue'
-            |${'$'}script:oldIds = @($ids)
-            |${'$'}script:started = Get-Date
-            |${'$'}script:stage = 0
-            |${'$'}script:msi = ${'$'}null
+            |${d}ErrorActionPreference = 'SilentlyContinue'
+            |${d}script:oldIds = @($ids)
+            |${d}script:started = Get-Date
+            |${d}script:stage = 0
+            |${d}script:msi = ${d}null
+            |${d}script:code = -1
             |function Finish-Update {
-            |    Set-Content -Path ${q(dir.resolve("result.txt"))} -Value ${'$'}script:code
+            |    Set-Content -Path ${q(dir.resolve("result.txt"))} -Value ${d}script:code
             |    Start-Process -FilePath ${q(exe)} -ArgumentList '${LinkHandoff.AFTER_UPDATE}'
             |}
             |try {
             |    Add-Type -AssemblyName System.Windows.Forms, System.Drawing
             |    [System.Windows.Forms.Application]::EnableVisualStyles()
-            |    ${'$'}form = New-Object System.Windows.Forms.Form
-            |    ${'$'}form.Text = "W's MUSIC"
-            |    ${'$'}form.ClientSize = New-Object System.Drawing.Size(380, 118)
-            |    ${'$'}form.StartPosition = 'CenterScreen'
-            |    ${'$'}form.FormBorderStyle = 'FixedDialog'
-            |    ${'$'}form.ControlBox = ${'$'}false
-            |    ${'$'}form.TopMost = ${'$'}true
-            |    ${'$'}form.BackColor = [System.Drawing.Color]::FromArgb(18, 18, 20)
-            |    ${'$'}form.ForeColor = [System.Drawing.Color]::FromArgb(242, 242, 242)
-            |    ${'$'}form.Font = New-Object System.Drawing.Font('Segoe UI', 10)
-            |    try { ${'$'}form.Icon = [System.Drawing.Icon]::ExtractAssociatedIcon(${q(exe)}) } catch {}
-            |    ${'$'}title = New-Object System.Windows.Forms.Label
-            |    ${'$'}title.Text = "$title"
-            |    ${'$'}title.Font = New-Object System.Drawing.Font('Segoe UI Semibold', 11)
-            |    ${'$'}title.SetBounds(20, 16, 340, 24)
-            |    ${'$'}script:status = New-Object System.Windows.Forms.Label
-            |    ${'$'}script:status.Text = 'Closing the old version...'
-            |    ${'$'}script:status.ForeColor = [System.Drawing.Color]::FromArgb(168, 168, 173)
-            |    ${'$'}script:status.SetBounds(20, 44, 340, 22)
-            |    ${'$'}bar = New-Object System.Windows.Forms.ProgressBar
-            |    ${'$'}bar.Style = 'Marquee'
-            |    ${'$'}bar.MarqueeAnimationSpeed = 25
-            |    ${'$'}bar.SetBounds(20, 78, 340, 14)
-            |    ${'$'}form.Controls.AddRange(@(${'$'}title, ${'$'}script:status, ${'$'}bar))
-            |    ${'$'}timer = New-Object System.Windows.Forms.Timer
-            |    ${'$'}timer.Interval = 300
-            |    ${'$'}timer.Add_Tick({
-            |        if (${'$'}script:stage -eq 0) {
-            |            ${'$'}alive = @(Get-Process -Id ${'$'}script:oldIds -ErrorAction SilentlyContinue)
-            |            if (${'$'}alive.Count -gt 0 -and ((Get-Date) - ${'$'}script:started).TotalSeconds -lt 20) { return }
-            |            ${'$'}alive | Stop-Process -Force -ErrorAction SilentlyContinue
-            |            ${'$'}script:status.Text = 'Installing the new version...'
-            |            ${'$'}script:stage = 1
-            |            ${'$'}script:msi = Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i', ${q("\"$msi\"")}, '/qn', '/norestart', '/l*v', ${q("\"${dir.resolve("install.log")}\"")}) -PassThru
-            |        } elseif (${'$'}script:stage -eq 1 -and (${'$'}script:msi -eq ${'$'}null -or ${'$'}script:msi.HasExited)) {
-            |            ${'$'}script:stage = 2
-            |            ${'$'}script:code = if (${'$'}script:msi -eq ${'$'}null) { -1 } else { ${'$'}script:msi.ExitCode }
-            |            ${'$'}script:status.Text = 'Opening W''s MUSIC...'
+            |    function Rgb(${d}r, ${d}g, ${d}b) { [System.Drawing.Color]::FromArgb(${d}r, ${d}g, ${d}b) }
+            |    ${d}script:form = New-Object System.Windows.Forms.Form
+            |    ${d}form.Text = "W's MUSIC"
+            |    ${d}form.FormBorderStyle = 'None'
+            |    ${d}form.ClientSize = New-Object System.Drawing.Size(420, 172)
+            |    ${d}form.StartPosition = 'CenterScreen'
+            |    ${d}form.TopMost = ${d}true
+            |    ${d}form.ShowInTaskbar = ${d}true
+            |    ${d}form.BackColor = Rgb 18 18 20
+            |    try { ${d}form.Icon = [System.Drawing.Icon]::ExtractAssociatedIcon(${q(exe)}) } catch {}
+            |    # Rounded corners, like the app's cards.
+            |    ${d}path = New-Object System.Drawing.Drawing2D.GraphicsPath
+            |    ${d}rad = 36
+            |    ${d}path.AddArc(0, 0, ${d}rad, ${d}rad, 180, 90)
+            |    ${d}path.AddArc(420 - ${d}rad, 0, ${d}rad, ${d}rad, 270, 90)
+            |    ${d}path.AddArc(420 - ${d}rad, 172 - ${d}rad, ${d}rad, ${d}rad, 0, 90)
+            |    ${d}path.AddArc(0, 172 - ${d}rad, ${d}rad, ${d}rad, 90, 90)
+            |    ${d}path.CloseFigure()
+            |    ${d}form.Region = New-Object System.Drawing.Region(${d}path)
+            |    ${d}logo = New-Object System.Windows.Forms.PictureBox
+            |    ${d}logo.SetBounds(28, 30, 60, 60)
+            |    ${d}logo.SizeMode = 'Zoom'
+            |    ${d}logoFile = ${q(dir.resolve("logo.png"))}
+            |    if (Test-Path ${d}logoFile) { ${d}logo.Image = [System.Drawing.Image]::FromFile(${d}logoFile) }
+            |    ${d}title = New-Object System.Windows.Forms.Label
+            |    ${d}title.Text = "Updating W's MUSIC"
+            |    ${d}title.ForeColor = Rgb 242 242 242
+            |    ${d}title.Font = New-Object System.Drawing.Font('Segoe UI Semibold', 15)
+            |    ${d}title.SetBounds(104, 28, 300, 32)
+            |    ${d}ver = New-Object System.Windows.Forms.Label
+            |    ${d}ver.Text = "${if (version != null) "Version $version" else "New version"}"
+            |    ${d}ver.ForeColor = Rgb 168 168 173
+            |    ${d}ver.Font = New-Object System.Drawing.Font('Segoe UI', 10)
+            |    ${d}ver.SetBounds(106, 62, 300, 22)
+            |    ${d}script:status = New-Object System.Windows.Forms.Label
+            |    ${d}status.Text = 'Closing W''s MUSIC...'
+            |    ${d}status.ForeColor = Rgb 139 139 144
+            |    ${d}status.Font = New-Object System.Drawing.Font('Segoe UI', 9.5)
+            |    ${d}status.SetBounds(28, 112, 364, 20)
+            |    # A thin line that runs along a track, like the app's loading bar.
+            |    ${d}track = New-Object System.Windows.Forms.Panel
+            |    ${d}track.SetBounds(28, 140, 364, 4)
+            |    ${d}track.BackColor = Rgb 44 44 48
+            |    ${d}script:run = New-Object System.Windows.Forms.Panel
+            |    ${d}run.SetBounds(-110, 0, 110, 4)
+            |    ${d}run.BackColor = Rgb 242 242 242
+            |    ${d}track.Controls.Add(${d}run)
+            |    ${d}form.Controls.AddRange(@(${d}logo, ${d}title, ${d}ver, ${d}status, ${d}track))
+            |    ${d}script:anim = New-Object System.Windows.Forms.Timer
+            |    ${d}anim.Interval = 16
+            |    ${d}anim.Add_Tick({
+            |        ${d}x = ${d}script:run.Left + 5
+            |        if (${d}x -gt 364) { ${d}x = -110 }
+            |        ${d}script:run.Left = ${d}x
+            |    })
+            |    ${d}script:work = New-Object System.Windows.Forms.Timer
+            |    ${d}work.Interval = 300
+            |    ${d}work.Add_Tick({
+            |        if (${d}script:stage -eq 0) {
+            |            ${d}alive = @(Get-Process -Id ${d}script:oldIds -ErrorAction SilentlyContinue)
+            |            if (${d}alive.Count -gt 0 -and ((Get-Date) - ${d}script:started).TotalSeconds -lt 20) { return }
+            |            ${d}alive | Stop-Process -Force -ErrorAction SilentlyContinue
+            |            ${d}script:status.Text = 'Installing the new version...'
+            |            ${d}script:stage = 1
+            |            ${d}script:msi = $install
+            |        } elseif (${d}script:stage -eq 1 -and (${d}script:msi -eq ${d}null -or ${d}script:msi.HasExited)) {
+            |            ${d}script:stage = 2
+            |            if (${d}script:msi -ne ${d}null) { ${d}script:code = ${d}script:msi.ExitCode }
+            |            ${d}script:status.Text = 'Opening W''s MUSIC...'
+            |            ${d}script:run.Left = 0
+            |            ${d}script:run.Width = 364
+            |            ${d}script:anim.Stop()
             |            Finish-Update
-            |            ${'$'}timer.Stop()
-            |            ${'$'}form.Close()
+            |        } elseif (${d}script:stage -eq 2) {
+            |            ${d}script:stage = 3
+            |        } elseif (${d}script:stage -eq 3) {
+            |            ${d}script:work.Stop()
+            |            ${d}script:form.Close()
             |        }
             |    })
-            |    ${'$'}form.Add_Shown({ ${'$'}timer.Start() })
-            |    [void]${'$'}form.ShowDialog()
+            |    ${d}form.Add_Shown({ ${d}script:anim.Start(); ${d}script:work.Start() })
+            |    [void]${d}form.ShowDialog()
             |} catch {
-            |    # No window possible: do the same steps without one.
-            |    Wait-Process -Id ${'$'}script:oldIds -Timeout 20
-            |    Get-Process -Id ${'$'}script:oldIds -ErrorAction SilentlyContinue | Stop-Process -Force
-            |    ${'$'}p = Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i', ${q("\"$msi\"")}, '/qn', '/norestart', '/l*v', ${q("\"${dir.resolve("install.log")}\"")}) -Wait -PassThru
-            |    ${'$'}script:code = ${'$'}p.ExitCode
+            |    # No window possible: the same steps without one.
+            |    Wait-Process -Id ${d}script:oldIds -Timeout 20
+            |    Get-Process -Id ${d}script:oldIds -ErrorAction SilentlyContinue | Stop-Process -Force
+            |    ${d}p = $install
+            |    if (${d}p -ne ${d}null) { ${d}p.WaitForExit(); ${d}script:code = ${d}p.ExitCode }
             |    Finish-Update
             |}
             |""".trimMargin()

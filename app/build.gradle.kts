@@ -38,7 +38,7 @@ dependencies {
 }
 
 // One place for the version: the installer, the Updater (version.properties) and the release tag must agree.
-val appVersion = "1.3.6"
+val appVersion = "1.3.7"
 
 tasks.processResources {
     inputs.property("appVersion", appVersion)
